@@ -3575,6 +3575,122 @@
       initReviewEventDelegation();
       renderApp();
     });
-  </script>
+  </script><script>
+(function () {
+  let audioQueue = [];
+  let isPlaying = false;
+  let activeAudio = null;
+
+  // إخفاء أي Toast/رسالة منبثقة تخص "النطق الصوتي تلقائيًا"
+  const observer = new MutationObserver(() => {
+    document.querySelectorAll("div, span, p").forEach((el) => {
+      const txt = (el.textContent || "").trim();
+      if (txt.includes("لا يدعم النطق الصوتي تلقائيًا") && el.children.length === 0) {
+        const toast = el.closest('[class*="toast"], [class*="alert"], [role="alert"]') || el;
+        toast.style.display = "none";
+      }
+    });
+  });
+  observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+
+  function stopAllTurkishAudio() {
+    isPlaying = false;
+    audioQueue = [];
+    if (window.speechSynthesis) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
+    }
+    if (activeAudio) {
+      try {
+        activeAudio.pause();
+        activeAudio.currentTime = 0;
+      } catch (_) {}
+      activeAudio = null;
+    }
+  }
+
+  function splitIntoChunks(text, maxLen = 140) {
+    const parts = text
+      .replace(/\s+/g, " ")
+      .match(new RegExp(`.{1,${maxLen}}(\\s|$|[.!?،])`, "g"));
+    return (parts || [text]).map((s) => s.trim()).filter(Boolean);
+  }
+
+  function playChunkList(chunks, index, lang, onStatus) {
+    if (!isPlaying || index >= chunks.length) {
+      isPlaying = false;
+      onStatus && onStatus("ended");
+      return;
+    }
+
+    const chunk = chunks[index];
+    const encoded = encodeURIComponent(chunk);
+    const tl = (lang || "tr").split("-")[0];
+
+    // محاولة 1: صوت عبر WebView Audio من خدمة TTS عامة
+    const ttsUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${tl}&q=${encoded}`;
+    const audio = new Audio();
+    activeAudio = audio;
+    audio.preload = "auto";
+
+    let finished = false;
+    const next = () => {
+      if (finished) return;
+      finished = true;
+      playChunkList(chunks, index + 1, lang, onStatus);
+    };
+
+    audio.onplay = () => onStatus && onStatus("playing");
+    audio.onended = next;
+    audio.onerror = () => {
+      // محاولة 2: SpeechSynthesis كاحتياط أخير
+      if (window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
+        try {
+          const u = new SpeechSynthesisUtterance(chunk);
+          u.lang = lang || "tr-TR";
+          u.rate = 0.92;
+          u.onend = next;
+          u.onerror = next;
+          window.speechSynthesis.speak(u);
+          return;
+        } catch (_) {}
+      }
+      next();
+    };
+
+    audio.src = ttsUrl;
+    audio.play().catch(() => audio.onerror());
+  }
+
+  window.speakTurkish = function (text, options = {}) {
+    const { lang = "tr-TR", onStatus } = options;
+    if (!text || !text.trim()) return;
+
+    stopAllTurkishAudio();
+    isPlaying = true;
+    audioQueue = splitIntoChunks(text.trim(), 140);
+    playChunkList(audioQueue, 0, lang, onStatus);
+  };
+
+  window.stopTurkishAudio = stopAllTurkishAudio;
+
+  // ربط تلقائي لأزرار "استمع للنص" إن لم تكن مربوطة بدالة مخصصة
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    if (btn.textContent && btn.textContent.includes("استمع للنص")) {
+      const card = btn.closest("section, article, div") || document;
+      const turkishParagraph = Array.from(card.querySelectorAll("p"))
+        .map((p) => p.textContent.trim())
+        .find((t) => t.length > 15 && !/[\u0600-\u06FF]/.test(t));
+      if (turkishParagraph) {
+        e.preventDefault();
+        e.stopPropagation();
+        window.speakTurkish(turkishParagraph, { lang: "tr-TR" });
+      }
+    }
+  }, true);
+})();
+</script>
+  
 </body>
 </html>
